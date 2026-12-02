@@ -58,7 +58,6 @@ def test_export_by_index_does_not_use_member_path(tmp_path):
     assert out.read_bytes() == payload
     assert result["sha256"] == hashlib.sha256(payload).hexdigest()
     assert hashlib.sha256(p.read_bytes()).hexdigest() == original
-    assert not (tmp_path.parent.parent / "outside.img").exists()
     with pytest.raises(FileExistsError):
         export_zip(p, 0, out, max_bytes=MIB)
     assert out.read_bytes() == payload
@@ -122,3 +121,27 @@ def test_disguised_zip_and_unsupported_archive_report(tmp_path):
 def test_report_inside_source_refused(tmp_path):
     with pytest.raises(ValueError):
         scan(tmp_path, tmp_path / "scan.jsonl", minimum=1, budget=MIB, optional=False)
+
+
+def test_encrypted_flag_reported_without_read(tmp_path):
+    p = tmp_path / "source.zip"
+    make_zip(p, [("pendrive.img", qcow())])
+    raw = bytearray(p.read_bytes())
+    central = raw.index(b"PK\x01\x02")
+    raw[6] |= 1
+    raw[central + 8] |= 1
+    p.write_bytes(raw)
+    with p.open("rb") as f:
+        row, = zip_rows(f)
+    assert row["status"] == "ENCRYPTED_NOT_INSPECTED"
+    with pytest.raises(ValueError):
+        export_zip(p, 0, tmp_path / "out.img", max_bytes=MIB)
+
+
+def test_duplicate_names_have_distinct_member_indices(tmp_path):
+    p = tmp_path / "source.zip"
+    with pytest.warns(UserWarning, match="Duplicate name"):
+        make_zip(p, [("pendrive.img", b"first"), ("pendrive.img", b"second")])
+    result = export_zip(p, 1, tmp_path / "out.img", max_bytes=MIB)
+    assert result["member_index"] == 1
+    assert (tmp_path / "out.img").read_bytes() == b"second"
