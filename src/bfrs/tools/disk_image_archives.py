@@ -66,13 +66,15 @@ def names(name, size, minimum):
     return [h.kind for h in name_findings(name, size, minimum)]
 
 
-def zip_rows(stream, *, minimum=16*MIB, budget=64*MIB):
+def zip_rows(stream, *, minimum=16*MIB, budget=64*MIB, should_stop=None):
     zip_inventory_guard(stream)
     with zipfile.ZipFile(stream, "r") as archive:
         infos = archive.infolist()
         if len(infos) > MAX_MEMBERS:
             raise ValueError("too many ZIP members")
         for index, info in enumerate(infos):
+            if should_stop is not None and should_stop():
+                raise KeyboardInterrupt
             if not zip_regular(info):
                 continue
             row = {"type": "member", "member_index": index,
@@ -222,7 +224,7 @@ def scan(source, report, *, minimum, budget, optional, should_stop=None, progres
     return 130 if status == "interrupted" else (1 if errors else 0)
 
 
-def copy_exact(reader, output, length, *, require_eof=False, expected_crc=None):
+def copy_exact(reader, output, length, *, require_eof=False, expected_crc=None, should_stop=None):
     """Exclusive output, streaming SHA256, cleanup on exceptions.
 
     A sudden process/power loss can leave an incomplete output; only a
@@ -237,6 +239,8 @@ def copy_exact(reader, output, length, *, require_eof=False, expected_crc=None):
             created = True
             remaining = length
             while remaining:
+                if should_stop is not None and should_stop():
+                    raise KeyboardInterrupt
                 data = reader.read(min(BUFFER, remaining))
                 if not data:
                     raise EOFError("source shorter than requested export")
@@ -258,7 +262,7 @@ def copy_exact(reader, output, length, *, require_eof=False, expected_crc=None):
     return digest.hexdigest()
 
 
-def export_zip(source, index, output, *, max_bytes, expected=None):
+def export_zip(source, index, output, *, max_bytes, expected=None, should_stop=None):
     source, output = Path(source).resolve(), Path(output).resolve()
     if index < 0 or max_bytes <= 0 or source == output:
         raise ValueError("invalid index, limit or output")
@@ -274,13 +278,13 @@ def export_zip(source, index, output, *, max_bytes, expected=None):
             if not zip_regular(info) or info.flag_bits & 1 or info.file_size > max_bytes:
                 raise ValueError("member is not a supported unencrypted regular file within limit")
             with archive.open(info, "r") as member:
-                sha = copy_exact(member, output, info.file_size, require_eof=True, expected_crc=info.CRC)
+                sha = copy_exact(member, output, info.file_size, require_eof=True, expected_crc=info.CRC, should_stop=should_stop)
             return {"source": str(source), "member": info.filename, "member_index": index,
                     "output": str(output), "bytes": info.file_size, "sha256": sha,
                     "status": "ZIP_MEMBER_EXPORTED_CRC_CHECKED"}
 
 
-def export_range(source, offset, length, output, *, max_bytes):
+def export_range(source, offset, length, output, *, max_bytes, should_stop=None):
     source, output = Path(source).resolve(), Path(output).resolve()
     if offset < 0 or not 0 < length <= max_bytes or source == output:
         raise ValueError("invalid export range or output")
@@ -288,7 +292,7 @@ def export_range(source, offset, length, output, *, max_bytes):
         if offset + length > os.fstat(stream.fileno()).st_size:
             raise ValueError("range outside source")
         stream.seek(offset)
-        sha = copy_exact(stream, output, length)
+        sha = copy_exact(stream, output, length, should_stop=should_stop)
     return {"source": str(source), "offset": offset, "bytes": length,
             "output": str(output), "sha256": sha,
             "status": "CONTIGUOUS_RANGE_EXPORTED_NOT_IMAGE_CONFIRMED"}
