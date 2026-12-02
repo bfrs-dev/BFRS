@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget, QAbstractItemView,
 )
 
-from bfrs.application.disk_image_view import PAGE, read_page, export_checkpoint_row
+from bfrs.application.disk_image_view import PAGE, read_page, export_checkpoint_row, export_archive_row
 from bfrs.tools.disk_image_checkpoint import main as raw_main
 from bfrs.tools.disk_image_finder import main as finder_main
 from bfrs.tools.disk_image_archives import scan as archive_scan, MIB
@@ -156,7 +156,7 @@ class DiskImagePanel(QWidget):
             (self.start, "Rozpocznij", "Start"), (self.stop, "Zatrzymaj", "Stop"),
             (self.open, "Otwórz raport", "Open report"), (self.previous, "Poprzednia", "Previous"),
             (self.next, "Następna", "Next"), (self.apply_filter, "Filtruj", "Filter"),
-            (self.export, "Eksportuj zakres", "Export range"),
+            (self.export, "Eksportuj wybrane dane", "Export selected data"),
             (self.wallet, "Skanuj eksport w BFRS", "Scan export in BFRS"),
             (self.note, "Checkpoint tylko dla skanu surowego. Eksport zakresu nie potwierdza kompletności obrazu.",
              "Checkpoint only for raw scans. Range export does not certify a complete image."),
@@ -190,9 +190,12 @@ class DiskImagePanel(QWidget):
         self.apply_filter.setEnabled(idle and self.report is not None)
         self.previous.setEnabled(idle and bool(self.page and self.page["offset"] > 0))
         self.next.setEnabled(idle and bool(self.page and self.page["has_next"]))
-        self.export.setEnabled(idle and bool(self.report and self.report.suffix.casefold() == ".sqlite"
-                               and self._selected().get("status") == "METADATA_VALIDATED"
-                               and self._selected().get("declared_bytes")))
+        row = self._selected()
+        raw_export = bool(self.report and self.report.suffix.casefold() == ".sqlite"
+                          and row.get("status") == "METADATA_VALIDATED" and row.get("declared_bytes"))
+        zip_export = bool(row.get("format") == "ZIP" and row.get("status") == "PREFIX_INSPECTED"
+                          and row.get("findings") and row.get("size"))
+        self.export.setEnabled(idle and (raw_export or zip_export))
         self.wallet.setEnabled(idle and self.exported is not None)
 
     def _choose_file(self):
@@ -293,7 +296,7 @@ class DiskImagePanel(QWidget):
         self.info.setText(self.tr2("Zakończono", "Finished") if code == 0 else
                           self.tr2("Przerwano — zachowano zapisane wyniki", "Stopped — saved results retained") if code == 130
                           else self.tr2("Błąd lub ograniczenia skanu", "Scan error or limitations"))
-        if path.is_file() and code in (0, 130):
+        if path.is_file() and (code in (0, 130) or path.suffix.casefold() == ".jsonl"):
             self.report = path
             self.pending_load = True
 
@@ -330,7 +333,7 @@ class DiskImagePanel(QWidget):
         self.page = page
         self.table.setRowCount(len(page["rows"]))
         for index, row in enumerate(page["rows"]):
-            values = (row.get("kind", row.get("format", "")), row.get("status", ""),
+            values = (row.get("kind", row.get("format", "")), row.get("image_status", row.get("status", "")),
                       row.get("offset", row.get("member_index", "")),
                       row.get("declared_bytes", row.get("size", "")),
                       row.get("member", row.get("source", row.get("archive", row.get("error", "")))))
@@ -340,7 +343,8 @@ class DiskImagePanel(QWidget):
 
     def export_selected(self):
         row = dict(self._selected())
-        size = row.get("declared_bytes")
+        is_zip = row.get("type") == "member" and row.get("format") == "ZIP"
+        size = row.get("size") if is_zip else row.get("declared_bytes")
         if not isinstance(size, int) or size <= 0 or self.report is None:
             return
         if QMessageBox.question(self, self.tr2("Eksport zakresu", "Export range"),
@@ -350,7 +354,8 @@ class DiskImagePanel(QWidget):
         output, _ = QFileDialog.getSaveFileName(self, filter="Image (*.img)")
         if output:
             report = self.report
-            self._task(lambda task: export_checkpoint_row(report, row, output, size), self._export_done)
+            exporter = export_archive_row if is_zip else export_checkpoint_row
+            self._task(lambda task: exporter(report, row, output, size), self._export_done)
 
     def _export_done(self, result):
         self.exported = result["output"]
