@@ -265,6 +265,8 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, required=True, help="new JSONL report")
     parser.add_argument("--raw", action="store_true", help="scan raw aligned sectors of a file")
     parser.add_argument("--names-only", action="store_true")
+    parser.add_argument("--validate", action="store_true", help="secondary validation and host classification in raw mode")
+    parser.add_argument("--mft", action="store_true", help="optional NTFS filename and extent correlation in raw mode")
     parser.add_argument("--min-mib", type=int, default=16)
     args = parser.parse_args(argv)
     source, out = args.source.resolve(), args.out.resolve()
@@ -274,6 +276,8 @@ def main(argv=None):
         parser.error("source must exist")
     if args.raw and (not source.is_file() or args.names_only):
         parser.error("--raw requires a file and cannot be combined with --names-only")
+    if (args.validate or args.mft) and not args.raw:
+        parser.error("--validate and --mft require --raw")
     if out == source or (source.is_dir() and source in out.parents):
         parser.error("output must be outside source")
     minimum = args.min_mib * 1024 * 1024
@@ -302,13 +306,25 @@ def main(argv=None):
                 last = now
         emit({"type": "scan", "source": str(source), "raw": args.raw,
               "min_mib": args.min_mib, "names_only": args.names_only,
-              "schema_version": 1})
+              "schema_version": 2, "validate": args.validate, "mft": args.mft})
         try:
             if args.raw:
-                with source.open("rb") as stream:
+                with source.open("rb") as stream, source.open("rb") as secondary:
+                    from bfrs.tools.disk_image_validation import discover_host, validate_candidate
+                    host = discover_host(secondary, total) if args.validate or args.mft else {}
+                    owner_index = None
+                    if args.mft:
+                        from bfrs.tools.disk_image_mft import build_owner_index
+                        owner_index = build_owner_index(source, host, emit)
                     while data := stream.read(16 * 1024 * 1024):
                         for item in scan_aligned_block(data, bytes_read, total):
+                            if args.validate:
+                                item = validate_candidate(secondary, total, item, host)
                             finding(source, item)
+                            if owner_index is not None and host.get(item.offset) != item.kind:
+                                for owner in owner_index.lookup(item.offset):
+                                    emit({"type": "file_association", "offset": item.offset,
+                                          "kind": item.kind, **owner})
                         bytes_read += len(data)
                         scanned += 1
                         progress()
