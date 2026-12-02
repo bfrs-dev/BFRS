@@ -161,11 +161,12 @@ def test_invalid_report_row_is_rejected(tmp_path):
         read_raw_efs_page(output / efs.DATABASE)
 
 
-def test_cli_runs_without_windows_or_mounted_volume(tmp_path):
+def test_cli_runs_without_windows_or_mounted_volume(tmp_path, monkeypatch):
+    monkeypatch.setenv('PYTHONIOENCODING', 'ascii:strict')
     source, output = tmp_path / 'image.dd', tmp_path / 'report'
     source.write_bytes(record())
     process = subprocess.run([sys.executable, 'scripts/inventory_efs_image.py', '--source', str(source),
-                              '--output', str(output)], capture_output=True, text=True)
+                              '--output', str(output)], capture_output=True, text=True, encoding='ascii')
     assert process.returncode == 0, process.stderr
     assert rows(output)[0]['record_type'] == 'DIRECTORY_RECORD'
 
