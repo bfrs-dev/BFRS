@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import zipfile
 
 from bfrs.tools.disk_image_archives import (
     MIB, archive_kind, export_range, export_zip, zip_rows,
@@ -58,7 +59,7 @@ class RecursiveScan:
         self.wallet_scan = wallet_scan
         self.queue = deque()
         self.seen = {}
-        self.nodes = self.exported = self.scanned = self.errors = self.limited = 0
+        self.nodes = self.exported = self.scanned = self.hashed = self.errors = self.limited = 0
 
     def limit(self, reason, **metadata):
         self.limited += 1
@@ -70,10 +71,14 @@ class RecursiveScan:
             self.limit("node_count", parent=parent, provenance=provenance)
             return
         size = path.stat().st_size
-        if size > self.limits.scan_bytes - self.scanned and known_hash is None:
-            self.limit("scan_bytes", parent=parent, path=str(path))
-            return
-        sha = known_hash if known_hash is not None else sha256_file(path)
+        if known_hash is None:
+            if size > self.limits.scan_bytes - self.hashed:
+                self.limit("root_hash_bytes", parent=parent, path=str(path))
+                return
+            self.hashed += size
+            sha = sha256_file(path)
+        else:
+            sha = known_hash
         if sha in self.seen:
             self.emit({"type": "duplicate", "same_as": self.seen[sha],
                        "sha256": sha, "path": str(path), "parent": parent,
@@ -109,7 +114,7 @@ class RecursiveScan:
             self.emit({"type": "export", "parent": parent, "provenance": provenance, **result})
             self.add(output, node["depth"] + 1, parent, provenance,
                      known_hash=result["sha256"])
-        except (OSError, ValueError, RuntimeError, EOFError, NotImplementedError) as exc:
+        except (OSError, ValueError, RuntimeError, EOFError, NotImplementedError, zipfile.BadZipFile) as exc:
             self.errors += 1
             self.emit({"type": "error", "parent": parent, "provenance": provenance,
                        "error": str(exc)})
@@ -143,8 +148,8 @@ class RecursiveScan:
             base = 0
             while base < total:
                 data = stream.read(min(BLOCK, total - base))
-                if not data:
-                    raise OSError("source ended before recorded size")
+                if len(data) != min(BLOCK, total - base):
+                    raise OSError("short source read")
                 for hit in scan_aligned_block(data, base, total):
                     candidate = validate_candidate(secondary, total, hit, host)
                     self.emit({"type": "raw_candidate", "node": node["node"], **asdict(candidate)})
@@ -204,7 +209,8 @@ class RecursiveScan:
                 self.emit({"type": "error", "node": node["node"], "error": str(exc)})
         return {"type": "summary", "status": "complete_with_limits" if self.errors or self.limited else "complete",
                 "nodes": self.nodes, "charged_export_bytes": self.exported,
-                "charged_scan_bytes": self.scanned, "errors": self.errors, "limits": self.limited}
+                "charged_scan_bytes": self.scanned, "root_hash_bytes": self.hashed,
+                "errors": self.errors, "limits": self.limited}
 
 
 def main(argv=None):
