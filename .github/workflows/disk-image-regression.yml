@@ -36,7 +36,7 @@ jobs:
       - name: Compile
         run: python -m compileall -q src tests
       - name: Disk image regression tests
-        run: python -m pytest -q tests/test_disk_image_validation.py tests/test_disk_image_checkpoint.py tests/test_disk_image_detector.py tests/test_disk_image_archives.py tests/test_disk_image_recursive.py tests/test_disk_image_view.py
+        run: python -m pytest -q tests/test_disk_image_validation.py tests/test_disk_image_checkpoint.py tests/test_disk_image_detector.py tests/test_disk_image_archives.py tests/test_disk_image_recursive.py tests/test_disk_image_view.py tests/test_disk_image_mft_report.py tests/test_disk_image_panel.py
       - name: Full regression suite
         if: success()
         run: python -m pytest -q
