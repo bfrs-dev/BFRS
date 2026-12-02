@@ -148,7 +148,7 @@ def optional_rows(path, kind, minimum):
                            "status": "METADATA_ONLY"}
 
 
-def scan(source, report, *, minimum, budget, optional):
+def scan(source, report, *, minimum, budget, optional, should_stop=None, progress=None):
     source, report = Path(source).resolve(), Path(report).resolve()
     if not (source.is_file() or source.is_dir()):
         raise ValueError("source must exist")
@@ -175,6 +175,8 @@ def scan(source, report, *, minimum, budget, optional):
         status = "complete"
         try:
             for path in paths():
+                if should_stop is not None and should_stop():
+                    raise KeyboardInterrupt
                 try:
                     if path.is_symlink() or not path.is_file():
                         continue
@@ -188,7 +190,11 @@ def scan(source, report, *, minimum, budget, optional):
                     if kind == "ZIP":
                         with path.open("rb") as stream:
                             for row in zip_rows(stream, minimum=minimum, budget=budget):
+                                if should_stop is not None and should_stop():
+                                    raise KeyboardInterrupt
                                 members += 1
+                                if progress is not None:
+                                    progress({"items": archives, "hits": members, "errors": errors})
                                 if row["status"] == "PREFIX_ERROR":
                                     errors += 1
                                 elif row["status"] != "PREFIX_INSPECTED":
