@@ -3,7 +3,7 @@
 An association means that a hit falls within a recorded initialized file
 extent. Deleted records may be stale; overlapping claims are preserved.
 """
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 
 from bfrs.recovery.ntfs_bitcoin_artifacts import NTFSBitcoinArtifactLocator
 from bfrs.tools.disk_image_finder import name_findings
@@ -28,7 +28,13 @@ class OwnerIndex:
             i -= 1
 
 
-def build_owner_index(source, host, emit, *, should_stop=None, progress=None):
+def build_owner_index(source, host, emit, *, should_stop=None, progress=None, candidate_offsets=None):
+    """When offsets are supplied, retain only matching extents and resolved paths.
+
+    The shared NTFS parser still builds one volume's MFT record map at a time.
+    An empty offset collection still inventories all candidate filenames.
+    """
+    offsets = None if candidate_offsets is None else sorted(set(candidate_offsets))
     def check_stop():
         if should_stop is not None and should_stop():
             raise KeyboardInterrupt
@@ -65,9 +71,11 @@ def build_owner_index(source, host, emit, *, should_stop=None, progress=None):
             if record.directory or not record.aliases or data is None:
                 continue
             path, partial = None, True
+            path_resolved = False
             name = locator._primary_alias(record.aliases).filename
             if name_findings(name, data.logical_size, 16 * 1024 * 1024):
                 path, partial = locator._path(record, context.current_records)
+                path_resolved = True
                 emit({"type": "mft_name_candidate", "volume_offset": offset,
                       "mft_record": record.number, "sequence": record.sequence,
                       "filename": name, "path": path, "partial_path": partial,
@@ -86,15 +94,30 @@ def build_owner_index(source, host, emit, *, should_stop=None, progress=None):
                 end = min(end, start + initialized - logical)
                 if not offset <= start < end <= context.boot.volume_end:
                     continue
-                # Resolve paths lazily for matched hits, rather than all MFT files.
-                ranges.append((start, end, {"volume_offset": offset,
+                if offsets is not None:
+                    i = bisect_left(offsets, start)
+                    if i == len(offsets) or offsets[i] >= end:
+                        continue
+                metadata = {"volume_offset": offset,
                     "mft_record": record.number, "sequence": record.sequence,
                     "filename": name, "allocated": record.allocated,
                     "logical_size": data.logical_size,
                     "extent_trust": "current_metadata" if record.allocated else "stale_possible",
-                    "extent_logical_start": logical,
-                    "_record": record, "_context": context, "_locator": locator}))
-    return MftOwnerIndex(ranges)
+                    "extent_logical_start": logical}
+                if offsets is None:
+                    # Streaming raw scanner has no complete hit list.
+                    metadata.update(_record=record, _context=context, _locator=locator)
+                else:
+                    if not path_resolved:
+                        path, partial = locator._path(record, context.current_records)
+                        path_resolved = True
+                    metadata.update(path=path, partial_path=partial)
+                ranges.append((start, end, metadata))
+        # In targeted mode no extent retains the parser or its record map.
+        # Release references before parsing another NTFS volume.
+        del context, locator, result
+    return MftOwnerIndex(ranges) if offsets is None else OwnerIndex(ranges)
+
 
 
 class MftOwnerIndex(OwnerIndex):
