@@ -40,15 +40,15 @@ def read_page(path, offset=0, format_filter="", status_filter=""):
     with path.open("r", encoding="utf-8") as stream:
         for line in stream:
             row = json.loads(line)
-            if row.get("type") not in {"finding", "member", "archive_status", "error", "mft_index", "mft_index_status", "mft_name_candidate", "file_association"}:
+            if row.get("type") not in {"finding", "member", "archive_status", "error", "mft_index", "mft_index_status", "mft_name_candidate", "file_association", "raw_candidate", "archive_member", "export", "queued", "duplicate", "limit"}:
                 continue
             # Keep archive provenance and per-format evidence distinct.
             variants = [row]
-            if row.get("type") == "member" and row.get("findings"):
+            if row.get("type") in ("member", "archive_member") and row.get("findings"):
                 variants = [{**row, "kind": hit["kind"], "image_status": hit["status"],
                              "member_offset": hit["offset"]} for hit in row["findings"]]
             for item in variants:
-                kind = item.get("kind", item.get("format", ""))
+                kind = item.get("kind", item.get("format", item.get("type", "")))
                 if format_filter and kind != format_filter:
                     continue
                 if status_filter and status_filter not in (item.get("status", ""), item.get("image_status", ""), item.get("extent_trust", "")):
