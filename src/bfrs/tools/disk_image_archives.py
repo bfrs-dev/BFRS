@@ -83,7 +83,8 @@ def zip_rows(stream, *, minimum=16*MIB, budget=64*MIB):
             if row["encrypted"]:
                 yield {**row, "status": "ENCRYPTED_NOT_INSPECTED"}
                 continue
-            if not row["name_indicators"] and info.file_size < minimum:
+            if (not row["name_indicators"] and info.file_size < minimum
+                    and Path(info.filename).suffix.casefold() not in ARCHIVE_SUFFIXES):
                 continue
             length = min(HEADER, info.file_size)
             if length > budget:
