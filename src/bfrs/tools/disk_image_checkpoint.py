@@ -141,7 +141,8 @@ def main(argv=None, *, should_stop=None, progress=None):
                 journal.append(pos, pos + length, rows())
                 pos += length
                 if progress is not None:
-                    progress({"scanned_bytes": pos, "total_bytes": total})                if pos % (BLOCK * 16) == 0 or pos == total:
+                    progress({"scanned_bytes": pos, "total_bytes": total})
+                if pos % (BLOCK * 16) == 0 or pos == total:
                     print(f"{pos:,} / {total:,} ({100 * pos / total:.1f}%)", flush=True)
         if identity(args.source, args.validate) != ident:
             raise ValueError("source changed during scan; checkpoint must not be trusted")
