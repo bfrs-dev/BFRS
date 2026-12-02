@@ -7,11 +7,13 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from bfrs.core.console_encoding import configure_console_errors
 from bfrs.recovery.raw_efs_inventory import scan_image
 from bfrs.recovery.raw_zip_inventory import CHUNK_BYTES, DEFAULT_MAX_CANDIDATES
 
 
 def main(argv=None):
+    configure_console_errors()
     parser = argparse.ArgumentParser(description='Szukaj metadanych Windows EFS w surowym obrazie NTFS, bez odszyfrowywania.')
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
@@ -37,7 +39,7 @@ def main(argv=None):
     except (OSError, ValueError, sqlite3.Error, KeyError, TypeError) as error:
         print(f'Nie udało się uruchomić skanu: {error}', file=sys.stderr)
         return 2
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print(json.dumps(result, ensure_ascii=True, indent=2))
     print(f"Trafienia do sprawdzenia: {args.output / 'efs_hits.jsonl'}")
     if result['scan_complete']:
         return 0
