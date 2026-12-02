@@ -202,6 +202,7 @@ class DiskImagePanel(QWidget):
             ("Format", "Format"), ("Status", "Status"), ("Offset / wpis", "Offset / member"),
             ("Rozmiar", "Size"), ("MFT", "MFT"), ("Alokacja / zaufanie", "Allocation / trust"),
             ("Źródło / ścieżka", "Source / path"))])
+        self._controls()
 
     def _selected(self):
         index = self.table.currentRow()
@@ -354,7 +355,8 @@ class DiskImagePanel(QWidget):
             pos = values["scanned_bytes"]
             self.progress.setRange(0, 1000)
             self.progress.setValue(int(1000 * pos / total) if total else 1000)
-            self.info.setText(f"{pos:,} / {total:,} B | {values['speed']:.1f} MiB/s")
+            phase = values.get("phase", "")
+            self.info.setText(f"{phase} {pos:,} / {total:,} B | {values['speed']:.1f} MiB/s")
         else:
             self.info.setText(f"Items: {values['items']:,} | Hits: {values['hits']:,} | Errors: {values['errors']:,}")
 
@@ -393,6 +395,7 @@ class DiskImagePanel(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, filter="Disk images (*.sqlite *.jsonl)")
         if path:
             self.report = Path(path)
+            self.exported = None
             self.page = None
             self.table.setRowCount(0)
             self.load_page(0)
@@ -416,14 +419,14 @@ class DiskImagePanel(QWidget):
                 path = "[partial] " + str(path)
             if row.get("type") == "mft_index":
                 path = "; ".join(row.get("diagnostics", []))
-            status = row.get("status", "")
+            status = row.get("status", row.get("reason", ""))
             if row.get("type") == "file_association":
                 status += " / " + row.get("image_status", "")
             elif row.get("image_status"):
                 status = row["image_status"]
             values = (row.get("kind", row.get("format", row.get("type", ""))), status,
                       row.get("offset", row.get("member_index", "")),
-                      row.get("logical_size", row.get("declared_bytes", row.get("size", ""))),
+                      row.get("logical_size", row.get("declared_bytes", row.get("size", row.get("bytes", "")))),
                       "" if mft is None else f"{mft}:{row.get('sequence', '?')}",
                       " / ".join(x for x in (allocation, trust) if x), path)
             for col, value in enumerate(values):
