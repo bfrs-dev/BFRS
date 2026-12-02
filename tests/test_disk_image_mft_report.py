@@ -51,6 +51,8 @@ def test_real_ntfs_record_correlation(tmp_path, deleted):
     assert hit["allocated"] is not deleted
     assert hit["extent_trust"] == ("stale_possible" if deleted else "current_metadata")
     assert rows[-1]["raw_reviewed"] == 1
+    assert rows[-1]["unique_candidate_offsets"] == 1
+    assert rows[-1]["retained_extents"] >= 1
     assert db.read_bytes() == old
     assert read_page(out, status_filter=hit["extent_trust"])["rows"]
 
@@ -93,3 +95,31 @@ def test_no_ntfs_is_reported(tmp_path):
     out = tmp_path / "mft.jsonl"
     assert correlate(db, out) == 1
     assert read_page(out, status_filter="NO_HOST_NTFS")["rows"]
+
+
+def test_targeted_index_matches_full_index_without_retaining_context(tmp_path):
+    from bfrs.tools.disk_image_mft import build_owner_index, OwnerIndex
+    source, _, offset = setup_scan(tmp_path)
+    full_events, targeted_events = [], []
+    full = build_owner_index(source, {0: "NTFS"}, full_events.append)
+    targeted = build_owner_index(source, {0: "NTFS"}, targeted_events.append,
+                                 candidate_offsets=[offset, offset])
+    assert type(targeted) is OwnerIndex
+    assert list(targeted.lookup(offset)) == list(full.lookup(offset))
+    assert len(targeted.ranges) <= len(full.ranges)
+    assert all(not any(k.startswith("_") for k in row) for _, _, row in targeted.ranges)
+    assert targeted_events == full_events
+    empty_events = []
+    empty = build_owner_index(source, {0: "NTFS"}, empty_events.append,
+                              candidate_offsets=[])
+    assert empty.ranges == []
+    assert empty_events == full_events
+
+
+def test_targeted_extent_end_is_exclusive(tmp_path):
+    from bfrs.tools.disk_image_mft import build_owner_index
+    source, _, offset = setup_scan(tmp_path)
+    end = offset + 8192
+    index = build_owner_index(source, {0: "NTFS"}, lambda row: None,
+                              candidate_offsets=[end])
+    assert not any(row["mft_record"] == 7 for _, _, row in index.ranges)
