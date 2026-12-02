@@ -91,7 +91,7 @@ class _ProgressLine:
     ) -> None:
         self._label = label
         self._targets = tuple(
-            target for target in AVAILABLE_TARGETS if target in targets)
+            target for target in (*AVAILABLE_TARGETS, "disk-images") if target in targets)
         self._rate_base = rate_base
         self._workers = workers
         self._display_gib = display_gib
@@ -314,7 +314,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--targets",
         help=("comma-separated targets: " + ",".join(AVAILABLE_TARGETS) +
-              "; use 'all' for every target"),
+              "; 'all' retains wallet targets; add disk-images explicitly in a comma-separated list"),
     )
     parser.add_argument(
         "--electrum-only",
