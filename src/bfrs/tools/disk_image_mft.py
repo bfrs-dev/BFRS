@@ -28,7 +28,17 @@ class OwnerIndex:
             i -= 1
 
 
-def build_owner_index(source, host, emit):
+def build_owner_index(source, host, emit, *, should_stop=None, progress=None):
+    def check_stop():
+        if should_stop is not None and should_stop():
+            raise KeyboardInterrupt
+
+    def index_progress(value):
+        check_stop()
+        if progress is not None:
+            progress({'phase': 'mft', 'items': value.records_processed,
+                      'total_records': value.total_records})
+
     ranges = []
     # Matching backup boot sectors are also in host. Index only the first
     # boot sector per discovered volume; backups do not have valid MFT maps.
@@ -36,9 +46,10 @@ def build_owner_index(source, host, emit):
     for offset, kind in sorted(host.items()):
         if kind != "NTFS" or any(a <= offset < b for a, b in covered):
             continue
+        check_stop()
         locator = NTFSBitcoinArtifactLocator()
-        result = locator.index(source, volume_offset=offset)
-        context = locator.stale_recovery_context()
+        result = locator.index(source, volume_offset=offset, progress=index_progress)
+        context = locator.stale_recovery_context
         emit({"type": "mft_index", "volume_offset": offset,
               "records_scanned": result.mft_records_scanned,
               "diagnostics": list(result.diagnostics),
@@ -48,6 +59,7 @@ def build_owner_index(source, host, emit):
         covered.append((offset, context.boot.volume_end))
         cluster = context.boot.cluster_size
         for record in context.current_records.values():
+            check_stop()
             data = record.data
             if record.directory or not record.aliases or data is None:
                 continue
@@ -59,7 +71,9 @@ def build_owner_index(source, host, emit):
                       "mft_record": record.number, "sequence": record.sequence,
                       "filename": name, "path": path, "partial_path": partial,
                       "logical_size": data.logical_size, "allocated": record.allocated,
-                      "data_state": data.state})
+                      "data_state": data.state,
+                      "status": "MFT_NAME_ONLY", "kind": "MFT_NAME",
+                      "extent_trust": "current_metadata" if record.allocated else "stale_possible"})
             if data.resident or data.state != "nonresident_extent_map_only":
                 continue
             initialized = min(data.logical_size, data.initialized_size)
@@ -75,6 +89,7 @@ def build_owner_index(source, host, emit):
                 ranges.append((start, end, {"volume_offset": offset,
                     "mft_record": record.number, "sequence": record.sequence,
                     "filename": name, "allocated": record.allocated,
+                    "logical_size": data.logical_size,
                     "extent_trust": "current_metadata" if record.allocated else "stale_possible",
                     "extent_logical_start": logical,
                     "_record": record, "_context": context, "_locator": locator}))
