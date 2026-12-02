@@ -17,26 +17,23 @@ def read_page(path, offset=0, format_filter="", status_filter=""):
     rows = []
     if path.suffix.casefold() == ".sqlite":
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            try:
-                meta = db.execute("SELECT identity, offset FROM scan WHERE id=1").fetchone()
-                if meta is None:
-                    raise ValueError("missing scan metadata")
-                ident = json.loads(meta[0])
-                clauses, params = [], []
-                if format_filter:
-                    clauses.append("json_extract(payload, '$.kind') = ?")
-                    params.append(format_filter)
-                if status_filter:
-                    clauses.append("json_extract(payload, '$.status') = ?")
-                    params.append(status_filter)
-                sql = "SELECT payload FROM findings"
-                if clauses:
-                    sql += " WHERE " + " AND ".join(clauses)
-                sql += " ORDER BY id LIMIT ? OFFSET ?"
-                for payload, in db.execute(sql, (*params, PAGE+1, offset)):
-                    rows.append(json.loads(payload))
-            finally:
-                db.close()
+            meta = db.execute("SELECT identity, offset FROM scan WHERE id=1").fetchone()
+            if meta is None:
+                raise ValueError("missing scan metadata")
+            ident = json.loads(meta[0])
+            clauses, params = [], []
+            if format_filter:
+                clauses.append("json_extract(payload, '$.kind') = ?")
+                params.append(format_filter)
+            if status_filter:
+                clauses.append("json_extract(payload, '$.status') = ?")
+                params.append(status_filter)
+            sql = "SELECT payload FROM findings"
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
+            sql += " ORDER BY id LIMIT ? OFFSET ?"
+            for payload, in db.execute(sql, (*params, PAGE+1, offset)):
+                rows.append(json.loads(payload))
         return {"rows": rows[:PAGE], "has_next": len(rows) > PAGE, "offset": offset,
                 "identity": ident, "scanned_bytes": meta[1]}
     skipped = 0
@@ -45,15 +42,23 @@ def read_page(path, offset=0, format_filter="", status_filter=""):
             row = json.loads(line)
             if row.get("type") not in {"finding", "member", "archive_status", "error"}:
                 continue
-            kind = row.get("kind", row.get("format", ""))
-            if format_filter and kind != format_filter:
-                continue
-            if status_filter and row.get("status", "") != status_filter:
-                continue
-            if skipped < offset:
-                skipped += 1
-                continue
-            rows.append(row)
+            # Keep archive provenance and per-format evidence distinct.
+            variants = [row]
+            if row.get("type") == "member" and row.get("findings"):
+                variants = [{**row, "kind": hit["kind"], "image_status": hit["status"],
+                             "member_offset": hit["offset"]} for hit in row["findings"]]
+            for item in variants:
+                kind = item.get("kind", item.get("format", ""))
+                if format_filter and kind != format_filter:
+                    continue
+                if status_filter and status_filter not in (item.get("status", ""), item.get("image_status", "")):
+                    continue
+                if skipped < offset:
+                    skipped += 1
+                    continue
+                rows.append(item)
+                if len(rows) > PAGE:
+                    break
             if len(rows) > PAGE:
                 break
     return {"rows": rows[:PAGE], "has_next": len(rows) > PAGE, "offset": offset}
@@ -64,10 +69,7 @@ def export_checkpoint_row(database, row, output, max_bytes):
     from bfrs.tools.disk_image_archives import export_range
     database = Path(database).resolve(strict=True)
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
-        try:
-            meta = db.execute("SELECT identity FROM scan WHERE id=1").fetchone()
-        finally:
-            db.close()
+        meta = db.execute("SELECT identity FROM scan WHERE id=1").fetchone()
     if meta is None:
         raise ValueError("missing scan metadata")
     expected = json.loads(meta[0])
@@ -81,3 +83,16 @@ def export_checkpoint_row(database, row, output, max_bytes):
     distinct_paths(database, source, output)
     return export_range(source, row["offset"], row["declared_bytes"], output,
                         max_bytes=max_bytes)
+
+
+def export_archive_row(report, row, output, max_bytes):
+    from bfrs.tools.disk_image_checkpoint import distinct_paths
+    from bfrs.tools.disk_image_archives import export_zip
+    if (row.get("type") != "member" or row.get("format") != "ZIP"
+            or row.get("status") != "PREFIX_INSPECTED" or not row.get("findings")
+            or row.get("encrypted")):
+        raise ValueError("only inspected ZIP image candidates may be exported here")
+    source = Path(row["archive"]).resolve(strict=True)
+    distinct_paths(report, source, output)
+    return export_zip(source, row["member_index"], output, max_bytes=max_bytes,
+                      expected=(row["member"], row["size"], row["crc32"]))
