@@ -258,7 +258,7 @@ def copy_exact(reader, output, length, *, require_eof=False, expected_crc=None):
     return digest.hexdigest()
 
 
-def export_zip(source, index, output, *, max_bytes):
+def export_zip(source, index, output, *, max_bytes, expected=None):
     source, output = Path(source).resolve(), Path(output).resolve()
     if index < 0 or max_bytes <= 0 or source == output:
         raise ValueError("invalid index, limit or output")
@@ -269,6 +269,8 @@ def export_zip(source, index, output, *, max_bytes):
             if index >= len(infos):
                 raise ValueError("member index outside archive")
             info = infos[index]
+            if expected is not None and (info.filename, info.file_size, f"{info.CRC:08x}") != expected:
+                raise ValueError("ZIP member metadata changed since scan")
             if not zip_regular(info) or info.flag_bits & 1 or info.file_size > max_bytes:
                 raise ValueError("member is not a supported unencrypted regular file within limit")
             with archive.open(info, "r") as member:
