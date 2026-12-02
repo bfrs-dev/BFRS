@@ -14,6 +14,7 @@ from bfrs.application.disk_image_view import PAGE, read_page, export_checkpoint_
 from bfrs.tools.disk_image_checkpoint import main as raw_main
 from bfrs.tools.disk_image_finder import main as finder_main
 from bfrs.tools.disk_image_archives import scan as archive_scan, MIB
+from bfrs.tools.disk_image_mft_report import correlate
 
 
 class ImageTask(QThread):
@@ -62,7 +63,7 @@ class DiskImagePanel(QWidget):
         self.source = QLineEdit()
         self.output = QLineEdit()
         self.mode = QComboBox()
-        for code in ("raw", "folder", "archive"):
+        for code in ("raw", "folder", "archive", "mft"):
             self.mode.addItem(code, code)
         self.validate = QCheckBox()
         self.validate.setChecked(True)
@@ -85,7 +86,7 @@ class DiskImagePanel(QWidget):
         self.info.setWordWrap(True)
         self.note = QLabel()
         self.note.setWordWrap(True)
-        self.table = QTableWidget(0, 5)
+        self.table = QTableWidget(0, 7)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -163,13 +164,15 @@ class DiskImagePanel(QWidget):
         ):
             widget.setText(self.tr2(pl, en))
         for index, pair in enumerate((("Obraz surowy", "Raw image"), ("Pliki i katalogi", "Files and folders"),
-                                      ("Archiwa ZIP / wykrywanie RAR i 7z", "ZIP archives / identify RAR and 7z"))):
+                                      ("Archiwa ZIP / wykrywanie RAR i 7z", "ZIP archives / identify RAR and 7z"),
+                                      ("MFT – analiza checkpointu", "MFT – analyze checkpoint"))):
             self.mode.setItemText(index, self.tr2(*pair))
         self.format_filter.setPlaceholderText(self.tr2("Format, np. FAT32", "Format, e.g. FAT32"))
         self.status_filter.setPlaceholderText(self.tr2("Status, np. METADATA_VALIDATED", "Status, e.g. METADATA_VALIDATED"))
         self.table.setHorizontalHeaderLabels([self.tr2(*p) for p in (
             ("Format", "Format"), ("Status", "Status"), ("Offset / wpis", "Offset / member"),
-            ("Rozmiar", "Size"), ("Źródło / nazwa", "Source / name"))])
+            ("Rozmiar", "Size"), ("MFT", "MFT"), ("Alokacja / zaufanie", "Allocation / trust"),
+            ("Źródło / ścieżka", "Source / path"))])
 
     def _selected(self):
         index = self.table.currentRow()
@@ -183,7 +186,11 @@ class DiskImagePanel(QWidget):
         for w in (self.mode, self.source, self.output, self.source_file, self.choose_output,
                   self.start, self.open, self.format_filter, self.status_filter):
             w.setEnabled(idle)
-        self.source_folder.setEnabled(idle and not raw)
+        self.source_folder.setEnabled(idle and self.mode.currentData() in ("folder", "archive"))
+        if self.mode.currentData() == "mft":
+            self.note.setText(self.tr2("Wskaż checkpoint Disk Image Finder (.sqlite). MFT odczytuje metadane oryginalnego obrazu; usunięte rekordy mogą być nieaktualne.", "Select a Disk Image Finder checkpoint (.sqlite). MFT reads the original image metadata; deleted records may be stale."))
+        else:
+            self.note.setText(self.tr2("Checkpoint tylko dla skanu surowego. Eksport zakresu nie potwierdza kompletności obrazu.", "Checkpoint only for raw scans. Range export does not certify a complete image."))
         self.validate.setEnabled(idle and raw)
         self.resume.setEnabled(idle and raw)
         self.stop.setEnabled(not idle and self.stoppable and not self.worker.stop.is_set())
@@ -199,7 +206,7 @@ class DiskImagePanel(QWidget):
         self.wallet.setEnabled(idle and self.exported is not None)
 
     def _choose_file(self):
-        path, _ = QFileDialog.getOpenFileName(self)
+        path, _ = QFileDialog.getOpenFileName(self, filter="SQLite (*.sqlite)" if self.mode.currentData() == "mft" else "All files (*)")
         if path:
             self.source.setText(path)
 
@@ -245,6 +252,9 @@ class DiskImagePanel(QWidget):
             if output.exists() != self.resume.isChecked():
                 self.info.setText(self.tr2("Sprawdź opcję wznowienia i istnienie checkpointu.", "Check resume option and checkpoint existence."))
                 return
+        elif mode == "mft" and (not source.is_file() or source.suffix.casefold() != ".sqlite"):
+            self.info.setText(self.tr2("Wskaż checkpoint Disk Image Finder.", "Select a Disk Image Finder checkpoint."))
+            return
         elif (not (source.is_file() or source.is_dir()) or output.exists()
               or output.suffix.casefold() != ".jsonl"):
             self.info.setText(self.tr2("Wymagane źródło i nowy raport .jsonl.", "Select a source and new .jsonl report."))
@@ -266,6 +276,8 @@ class DiskImagePanel(QWidget):
             elif mode == "folder":
                 code = finder_main([str(source), "--out", str(output)],
                                    should_stop=task.stop.is_set, progress_callback=task.update)
+            elif mode == "mft":
+                code = correlate(source, output, should_stop=task.stop.is_set, progress=task.update)
             else:
                 code = archive_scan(source, output, minimum=16*MIB, budget=64*MIB,
                                     optional=False, should_stop=task.stop.is_set, progress=task.update)
@@ -274,7 +286,13 @@ class DiskImagePanel(QWidget):
         self._task(operation, self._scan_done, stoppable=True)
 
     def _progress(self, values):
-        if "scanned_bytes" in values:
+        if values.get("phase") == "mft":
+            total, pos = values.get("total_records"), values["items"]
+            self.progress.setRange(0, 1000 if total else 0)
+            if total:
+                self.progress.setValue(min(1000, int(1000 * pos / total)))
+            self.info.setText(f"MFT: {pos:,} / {total if total is not None else '?'}")
+        elif "scanned_bytes" in values:
             total = values["total_bytes"]
             pos = values["scanned_bytes"]
             self.progress.setRange(0, 1000)
@@ -333,12 +351,28 @@ class DiskImagePanel(QWidget):
         self.page = page
         self.table.setRowCount(len(page["rows"]))
         for index, row in enumerate(page["rows"]):
-            values = (row.get("kind", row.get("format", "")), row.get("image_status", row.get("status", "")),
+            mft = row.get("mft_record")
+            allocation = "" if "allocated" not in row else ("ALLOCATED" if row["allocated"] else "DELETED")
+            trust = row.get("extent_trust", "")
+            path = row.get("path") or row.get("filename") or row.get("member") or row.get("source") or row.get("archive") or row.get("error", "")
+            if row.get("partial_path"):
+                path = "[partial] " + str(path)
+            if row.get("type") == "mft_index":
+                path = "; ".join(row.get("diagnostics", []))
+            status = row.get("status", "")
+            if row.get("type") == "file_association":
+                status += " / " + row.get("image_status", "")
+            elif row.get("image_status"):
+                status = row["image_status"]
+            values = (row.get("kind", row.get("format", "")), status,
                       row.get("offset", row.get("member_index", "")),
-                      row.get("declared_bytes", row.get("size", "")),
-                      row.get("member", row.get("source", row.get("archive", row.get("error", "")))))
+                      row.get("logical_size", row.get("declared_bytes", row.get("size", ""))),
+                      "" if mft is None else f"{mft}:{row.get('sequence', '?')}",
+                      " / ".join(x for x in (allocation, trust) if x), path)
             for col, value in enumerate(values):
-                self.table.setItem(index, col, QTableWidgetItem("" if value is None else str(value)))
+                item = QTableWidgetItem("" if value is None else str(value))
+                item.setToolTip(str(value) if value is not None else "")
+                self.table.setItem(index, col, item)
         self.info.setText(f"{page['offset'] + 1 if page['rows'] else 0}–{page['offset'] + len(page['rows'])}")
 
     def export_selected(self):
