@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 
@@ -15,7 +16,7 @@ def read_page(path, offset=0, format_filter="", status_filter=""):
         raise ValueError("negative page offset")
     rows = []
     if path.suffix.casefold() == ".sqlite":
-        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
             try:
                 meta = db.execute("SELECT identity, offset FROM scan WHERE id=1").fetchone()
                 if meta is None:
@@ -62,7 +63,7 @@ def export_checkpoint_row(database, row, output, max_bytes):
     from bfrs.tools.disk_image_checkpoint import identity, distinct_paths
     from bfrs.tools.disk_image_archives import export_range
     database = Path(database).resolve(strict=True)
-    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         try:
             meta = db.execute("SELECT identity FROM scan WHERE id=1").fetchone()
         finally:
