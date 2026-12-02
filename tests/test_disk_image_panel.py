@@ -136,3 +136,33 @@ def test_mft_mode_reads_checkpoint_and_reports_no_ntfs(tmp_path, app):
         panel.request_stop()
         wait_idle(app, panel)
         panel.close()
+
+
+def test_recursive_gui_export_and_handoff(tmp_path, app):
+    source = tmp_path / "backup.zip"
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("pendrive.img", qcow())
+    panel = module.DiskImagePanel()
+    selected = []
+    panel.wallet_source.connect(selected.append)
+    try:
+        panel.mode.setCurrentIndex(panel.mode.findData("recursive"))
+        assert panel.depth.isEnabled()
+        assert panel.depth.value() == 2
+        assert not panel.carve.isChecked()
+        panel.source.setText(str(source))
+        output = tmp_path / "recursive"
+        panel.output.setText(str(output))
+        panel.start_scan()
+        wait_idle(app, panel)
+        assert panel.page is not None, panel.info.text()
+        idx, hit = next((i, r) for i, r in enumerate(panel.page["rows"]) if r["type"] == "export")
+        panel.table.selectRow(idx)
+        assert panel.wallet.isEnabled()
+        panel._send_wallet()
+        assert selected == [hit["output"]]
+        assert (output / module.Path(hit["output"]).name).read_bytes() == qcow()
+    finally:
+        panel.request_stop()
+        wait_idle(app, panel)
+        panel.close()
