@@ -102,7 +102,7 @@ def distinct_paths(*paths):
                 raise ValueError("source, checkpoint and report must be different files")
 
 
-def main(argv=None):
+def main(argv=None, *, should_stop=None, progress=None):
     from bfrs.tools.disk_image_finder import scan_aligned_block
     from bfrs.tools.disk_image_validation import discover_host, validate_candidate
     parser = argparse.ArgumentParser(description=__doc__)
@@ -124,7 +124,11 @@ def main(argv=None):
             pos = journal.offset
             stream.seek(pos)
             print(f"Starting at {pos:,} / {total:,}", flush=True)
+            if progress is not None:
+                progress({"scanned_bytes": pos, "total_bytes": total})
             while pos < total:
+                if should_stop is not None and should_stop():
+                    raise KeyboardInterrupt
                 length = min(BLOCK, total - pos)
                 data = stream.read(length)
                 if len(data) != length:
@@ -136,7 +140,8 @@ def main(argv=None):
                         yield {"type": "finding", "source": ident["path"], **asdict(hit)}
                 journal.append(pos, pos + length, rows())
                 pos += length
-                if pos % (BLOCK * 16) == 0 or pos == total:
+                if progress is not None:
+                    progress({"scanned_bytes": pos, "total_bytes": total})                if pos % (BLOCK * 16) == 0 or pos == total:
                     print(f"{pos:,} / {total:,} ({100 * pos / total:.1f}%)", flush=True)
         if identity(args.source, args.validate) != ident:
             raise ValueError("source changed during scan; checkpoint must not be trusted")
