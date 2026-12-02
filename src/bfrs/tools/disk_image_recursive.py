@@ -42,30 +42,48 @@ class Limits:
             raise ValueError("byte limits must be positive")
 
 
-def sha256_file(path):
+def sha256_file(path, *, should_stop=None, progress=None):
     digest = hashlib.sha256()
+    processed = 0
     with Path(path).open("rb") as stream:
         while data := stream.read(BLOCK):
+            if should_stop is not None and should_stop():
+                raise KeyboardInterrupt
             digest.update(data)
+            processed += len(data)
+            if progress is not None:
+                progress(processed)
     return digest.hexdigest()
 
 
 class RecursiveScan:
-    def __init__(self, workdir, limits, emit, *, carve_raw=False, wallet_scan=False):
+    def __init__(self, workdir, limits, emit, *, carve_raw=False, wallet_scan=False, should_stop=None, progress=None):
         self.workdir = Path(workdir)
         self.limits = limits
         self.emit = emit
         self.carve_raw = carve_raw
         self.wallet_scan = wallet_scan
+        self.should_stop = should_stop
+        self.progress = progress
         self.queue = deque()
         self.seen = {}
         self.nodes = self.exported = self.scanned = self.hashed = self.errors = self.limited = 0
+
+    def check_stop(self):
+        if self.should_stop is not None and self.should_stop():
+            raise KeyboardInterrupt
+
+    def update(self, phase, **values):
+        self.check_stop()
+        if self.progress is not None:
+            self.progress({"phase": phase, "items": self.nodes, "hits": len(self.seen), "errors": self.errors, **values})
 
     def limit(self, reason, **metadata):
         self.limited += 1
         self.emit({"type": "limit", "reason": reason, **metadata})
 
     def add(self, path, depth, parent, provenance, *, known_hash=None):
+        self.check_stop()
         path = Path(path).resolve(strict=True)
         if self.nodes >= self.limits.nodes:
             self.limit("node_count", parent=parent, provenance=provenance)
@@ -76,7 +94,8 @@ class RecursiveScan:
                 self.limit("root_hash_bytes", parent=parent, path=str(path))
                 return
             self.hashed += size
-            sha = sha256_file(path)
+            sha = sha256_file(path, should_stop=self.should_stop,
+                              progress=lambda pos: self.update("hash", scanned_bytes=pos, total_bytes=size))
         else:
             sha = known_hash
         if sha in self.seen:
@@ -93,6 +112,7 @@ class RecursiveScan:
         self.emit({"type": "queued", **node})
 
     def recover(self, node, length, provenance, export):
+        self.check_stop()
         parent = node["node"]
         if node["depth"] >= self.limits.depth:
             self.limit("depth", parent=parent, provenance=provenance)
@@ -122,7 +142,8 @@ class RecursiveScan:
     def scan_zip(self, node, path):
         with path.open("rb") as stream:
             for row in zip_rows(stream, minimum=self.limits.member_minimum,
-                                budget=self.limits.prefix_bytes):
+                                budget=self.limits.prefix_bytes, should_stop=self.should_stop):
+                self.update("archive")
                 self.emit({**row, "type": "archive_member", "node": node["node"]})
                 if row["status"] == "PREFIX_ERROR":
                     self.errors += 1
@@ -136,7 +157,8 @@ class RecursiveScan:
                 provenance = {"kind": "zip_member", "member": row["member"],
                               "member_index": index, "crc32": row["crc32"]}
                 self.recover(node, row["size"], provenance,
-                             lambda out, cap: export_zip(path, index, out, max_bytes=cap))
+                             lambda out, cap: export_zip(path, index, out, max_bytes=cap,
+                                expected=(row["member"], row["size"], row["crc32"]), should_stop=self.should_stop))
 
     def scan_raw(self, node, path):
         total = node["size"]
@@ -147,10 +169,12 @@ class RecursiveScan:
             host = discover_host(secondary, total)
             base = 0
             while base < total:
+                self.check_stop()
                 data = stream.read(min(BLOCK, total - base))
                 if len(data) != min(BLOCK, total - base):
                     raise OSError("short source read")
                 for hit in scan_aligned_block(data, base, total):
+                    self.check_stop()
                     candidate = validate_candidate(secondary, total, hit, host)
                     self.emit({"type": "raw_candidate", "node": node["node"], **asdict(candidate)})
                     if (not self.carve_raw or candidate.status != "METADATA_VALIDATED"
@@ -163,10 +187,11 @@ class RecursiveScan:
                                   "length": length, "format": candidate.kind}
                     previous = self.exported
                     self.recover(node, length, provenance,
-                                 lambda out, cap: export_range(path, start, length, out, max_bytes=cap))
+                                 lambda out, cap: export_range(path, start, length, out, max_bytes=cap, should_stop=self.should_stop))
                     if self.exported != previous:
                         carved_until = start + length
                 base += len(data)
+                self.update("raw", scanned_bytes=base, total_bytes=total, node=node["node"])
 
     def run_wallet_scan(self, node, path):
         # Only explicit opt-in. The normal BFRS pipeline performs its own
@@ -184,6 +209,7 @@ class RecursiveScan:
         for root in roots:
             self.add(root, 0, None, {"kind": "explicit_root"})
         while self.queue:
+            self.check_stop()
             node = self.queue.popleft()
             path = Path(node["path"])
             if node["size"] > self.limits.scan_bytes - self.scanned:
@@ -213,7 +239,7 @@ class RecursiveScan:
                 "errors": self.errors, "limits": self.limited}
 
 
-def main(argv=None):
+def main(argv=None, *, should_stop=None, progress=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sources", nargs="+", type=Path)
     parser.add_argument("--workdir", required=True, type=Path, help="new, nonexistent output directory")
@@ -240,7 +266,7 @@ def main(argv=None):
             emit({"type": "scan", "schema_version": 1, "limits": asdict(limits),
                   "carve_raw": args.carve_raw, "wallet_scan": args.wallet_scan})
             runner = RecursiveScan(work, limits, emit, carve_raw=args.carve_raw,
-                                   wallet_scan=args.wallet_scan)
+                                   wallet_scan=args.wallet_scan, should_stop=should_stop, progress=progress)
             try:
                 summary = runner.run(roots)
             except KeyboardInterrupt:
