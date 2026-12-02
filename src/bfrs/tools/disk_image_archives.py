@@ -7,6 +7,7 @@ decompression, automatic carving or use of archive names as output paths.
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ from pathlib import Path
 import stat
 import sys
 import zipfile
+import zlib
 
 from bfrs.tools.disk_image_finder import HEADER, inspect_header, name_findings
 
@@ -93,11 +95,14 @@ def zip_rows(stream, *, minimum=16*MIB, budget=64*MIB):
                     prefix = member.read(length)
                 if len(prefix) != length:
                     raise ValueError("short decompressed prefix")
+                complete = len(prefix) == info.file_size
+                if complete and zlib.crc32(prefix) != info.CRC:
+                    raise zipfile.BadZipFile("member CRC mismatch")
                 hits = inspect_header(prefix, info.file_size)
                 yield {**row, "status": "PREFIX_INSPECTED",
                        "prefix_bytes": len(prefix),
-                       "findings": [vars(h) for h in hits],
-                       "full_crc_verified": len(prefix) == info.file_size}
+                       "findings": [asdict(h) for h in hits],
+                       "full_crc_verified": complete}
             except (OSError, EOFError, ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile) as exc:
                 yield {**row, "status": "PREFIX_ERROR", "error": str(exc)}
 
@@ -209,13 +214,14 @@ def scan(source, report, *, minimum, budget, optional):
     return 130 if status == "interrupted" else (1 if errors else 0)
 
 
-def copy_exact(reader, output, length, *, require_eof=False):
+def copy_exact(reader, output, length, *, require_eof=False, expected_crc=None):
     """Exclusive output, streaming SHA256, cleanup on exceptions.
 
     A sudden process/power loss can leave an incomplete output; only a
     successful returned hash represents a completed export.
     """
     digest = hashlib.sha256()
+    crc = 0
     output = Path(output)
     created = False
     try:
@@ -228,9 +234,13 @@ def copy_exact(reader, output, length, *, require_eof=False):
                     raise EOFError("source shorter than requested export")
                 target.write(data)
                 digest.update(data)
+                if expected_crc is not None:
+                    crc = zlib.crc32(data, crc)
                 remaining -= len(data)
             if require_eof and reader.read(1):
                 raise ValueError("member exceeds declared size")
+            if expected_crc is not None and crc != expected_crc:
+                raise zipfile.BadZipFile("member CRC mismatch")
             target.flush()
             os.fsync(target.fileno())
     except BaseException:
@@ -254,7 +264,7 @@ def export_zip(source, index, output, *, max_bytes):
             if not zip_regular(info) or info.flag_bits & 1 or info.file_size > max_bytes:
                 raise ValueError("member is not a supported unencrypted regular file within limit")
             with archive.open(info, "r") as member:
-                sha = copy_exact(member, output, info.file_size, require_eof=True)
+                sha = copy_exact(member, output, info.file_size, require_eof=True, expected_crc=info.CRC)
             return {"source": str(source), "member": info.filename, "member_index": index,
                     "output": str(output), "bytes": info.file_size, "sha256": sha,
                     "status": "ZIP_MEMBER_EXPORTED_CRC_CHECKED"}
