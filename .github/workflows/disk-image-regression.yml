@@ -40,3 +40,73 @@ jobs:
       - name: Full regression suite
         if: success()
         run: python -m pytest -q
+
+  windows-build:
+    name: Experimental package (${{ matrix.arch }})
+    needs: tests
+    if: github.event_name == 'pull_request' && github.head_ref == 'feature/disk-image-finder'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x64
+            platform: win-amd64
+          - os: windows-11-arm
+            arch: arm64
+            platform: win-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: ${{ matrix.arch }}
+      - name: Verify native Python architecture
+        shell: pwsh
+        run: |
+          $actual = (python -c "import sysconfig; print(sysconfig.get_platform())").Trim()
+          if ($actual -ne '${{ matrix.platform }}') { throw "Wrong Python architecture: $actual" }
+      - name: Prepare Inno Setup 7 (optional for portable build)
+        id: inno
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $compiler = @(
+            "$env:ProgramFiles\Inno Setup 7\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe"
+          ) | Where-Object { Test-Path $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $compiler) {
+            winget install --id JRSoftware.InnoSetup.7 --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup 7 installation failed" }
+          }
+      - name: Build and verify native package
+        shell: pwsh
+        run: |
+          $argsForBuild = @{PythonExe = (Get-Command python).Source}
+          # Full tests have passed on x64 in the preceding job. ARM64 must
+          # additionally pass the full suite with native Python.
+          if ('${{ matrix.arch }}' -eq 'x64') { $argsForBuild.SkipTests = $true }
+          if ('${{ steps.inno.outcome }}' -eq 'success') { $argsForBuild.Installer = $true }
+          & .\scripts\build_windows.ps1 @argsForBuild
+      - name: Upload verified experimental artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BFRS-disk-image-finder-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            artifacts/BFRS-*.zip
+            artifacts/BFRS-*.zip.sha256
+            artifacts/BFRS-*-setup.exe
+            artifacts/BFRS-*-setup.exe.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify installer was produced
+        shell: pwsh
+        run: |
+          if (-not (Get-ChildItem artifacts -Filter '*-setup.exe' -ErrorAction SilentlyContinue)) {
+            throw 'Only the portable ZIP was produced; installer is not available.'
+          }
