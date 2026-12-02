@@ -23,7 +23,7 @@ analysis = Analysis(
                    "bfrs.application.disk_image_view", "bfrs.tools.disk_image_finder",
                    "bfrs.tools.disk_image_checkpoint", "bfrs.tools.disk_image_validation",
                    "bfrs.tools.disk_image_archives", "bfrs.tools.disk_image_mft",
-                   "bfrs.tools.disk_image_mft_report"],
+                   "bfrs.tools.disk_image_mft_report", "bfrs.tools.disk_image_recursive"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
