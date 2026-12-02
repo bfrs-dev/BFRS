@@ -53,7 +53,8 @@ def build_owner_index(source, host, emit, *, should_stop=None, progress=None):
         emit({"type": "mft_index", "volume_offset": offset,
               "records_scanned": result.mft_records_scanned,
               "diagnostics": list(result.diagnostics),
-              "incomplete": result.mft_stream_may_be_incomplete})
+              "incomplete": result.mft_stream_may_be_incomplete or context is None,
+              "kind": "MFT", "status": "MFT_INDEX_INCOMPLETE" if (result.mft_stream_may_be_incomplete or context is None) else "MFT_INDEXED"})
         if context is None:
             continue
         covered.append((offset, context.boot.volume_end))
