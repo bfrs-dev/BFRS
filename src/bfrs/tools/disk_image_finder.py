@@ -259,7 +259,7 @@ def _scan_file(path: Path, minimum: int, names_only: bool, *, explicit: bool = F
     yield from inspect_header(data, size, footer)
 
 
-def main(argv=None):
+def main(argv=None, *, should_stop=None, progress_callback=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("--out", type=Path, required=True, help="new JSONL report")
@@ -299,6 +299,8 @@ def main(argv=None):
         def progress():
             nonlocal last
             now = time.monotonic()
+            if progress_callback is not None:
+                progress_callback({"items": scanned, "hits": hits, "errors": errors})
             if now - last >= 10:
                 print(f"items={scanned:,} raw_bytes={bytes_read:,} hits={hits:,} errors={errors:,}",
                       file=sys.stderr, flush=True)
@@ -339,6 +341,8 @@ def main(argv=None):
                             for name in names:
                                 yield Path(base) / name
                 for path in paths():
+                    if should_stop is not None and should_stop():
+                        raise KeyboardInterrupt
                     try:
                         if path.is_symlink() or not path.is_file():
                             continue
