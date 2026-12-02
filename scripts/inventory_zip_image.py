@@ -11,6 +11,8 @@ from bfrs.recovery.raw_zip_inventory import scan_image, CHUNK_BYTES, DEFAULT_MAX
 
 
 def main(argv=None):
+    from bfrs.core.console_encoding import configure_console_errors
+    configure_console_errors()
     parser = argparse.ArgumentParser(description='Szukaj nagłówków ZIP w obrazie dysku, bez odszyfrowywania.')
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
@@ -36,7 +38,7 @@ def main(argv=None):
     except (OSError, ValueError, sqlite3.Error, KeyError, TypeError) as error:
         print(f'Nie udało się uruchomić skanu: {error}', file=sys.stderr)
         return 2
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print(json.dumps(result, ensure_ascii=True, indent=2))
     print(f"Trafienia do sprawdzenia: {args.output / 'zip_priority.jsonl'}")
     if result['scan_complete']:
         return 0
