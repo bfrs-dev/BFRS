@@ -43,6 +43,10 @@ def build_scanner_identity(
 ) -> dict[str, object]:
     """Build a canonical identity from public scanner configuration only."""
 
+    targets = tuple(targets)
+    if "disk-images" in targets and semantics_version == UNIFIED_SCANNER_SEMANTICS_VERSION:
+        from bfrs.scanners.disk_image_detector import DISK_IMAGE_SCANNER_SEMANTICS
+        semantics_version = DISK_IMAGE_SCANNER_SEMANTICS
     signature_identities = sorted(
         ({
             "name": signature.name,
