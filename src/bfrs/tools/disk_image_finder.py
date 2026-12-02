@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass
 import json
+from heapq import merge
 import os
 from pathlib import Path
 import re
@@ -38,8 +39,10 @@ MAGICS = (
     (b"conectix", "VHD"),
     (b"# Disk DescriptorFile", "VMDK_DESCRIPTOR"),
 )
-RAW_RE = re.compile(b"|".join(re.escape(s) for s, _ in MAGICS) +
-                    b"|EFI PART|\x55\xaa")
+# Search only possible sector-start and sector-end bytes, rather than every
+# occurrence of a short signature in the entire chunk.
+START_RE = re.compile(b"[" + re.escape(bytes(sorted({s[0] for s, _ in MAGICS} | {ord("E")}))) + b"]")
+END_RE = re.compile(b"\x55")
 
 
 @dataclass(frozen=True)
@@ -215,31 +218,37 @@ def scan_aligned_block(data: bytes, base: int, total: int):
     """
     if base % SECTOR:
         raise ValueError("block base must be sector aligned")
-    for match in RAW_RE.finditer(data):
-        pos, signature = match.start(), match.group()
-        if signature == b"\x55\xaa":
-            if pos % SECTOR != 510:
+    def start_candidates():
+        for match in START_RE.finditer(data[::SECTOR]):
+            start = match.start() * SECTOR
+            sector = data[start:start + SECTOR]
+            candidate = (gpt_header(sector) if sector.startswith(b"EFI PART")
+                         else container_signature(sector))
+            if candidate:
+                yield Finding(candidate.kind, candidate.status, base + start,
+                              candidate.declared_bytes, candidate.detail)
+
+    def end_candidates():
+        for match in END_RE.finditer(data[510::SECTOR]):
+            start = match.start() * SECTOR
+            if data[start + 511:start + 512] != b"\xaa":
                 continue
-            start = pos - 510
-            candidate = boot_sector(data[start:start + 512], total - base - start)
+            sector = data[start:start + SECTOR]
+            candidate = boot_sector(sector, total - base - start)
             if candidate is None:
-                candidate = mbr_sector(data[start:start + 512], total - base - start)
-        elif pos % SECTOR == 0:
-            start = pos
-            candidate = (gpt_header(data[pos:pos + 512]) if signature == b"EFI PART"
-                         else container_signature(data[pos:pos + 512]))
-        else:
-            continue
-        if candidate:
-            yield Finding(candidate.kind, candidate.status, base + start,
-                          candidate.declared_bytes, candidate.detail)
+                candidate = mbr_sector(sector, total - base - start)
+            if candidate:
+                yield Finding(candidate.kind, candidate.status, base + start,
+                              candidate.declared_bytes, candidate.detail)
+
+    yield from merge(start_candidates(), end_candidates(), key=lambda hit: hit.offset)
 
 
-def _scan_file(path: Path, minimum: int, names_only: bool):
+def _scan_file(path: Path, minimum: int, names_only: bool, *, explicit: bool = False):
     size = path.stat().st_size
     hits = name_findings(path.name, size, minimum)
     yield from hits
-    if names_only or not size or (size < minimum and not hits):
+    if names_only or not size or (size < minimum and not hits and not explicit):
         return
     with path.open("rb") as stream:
         data = stream.read(HEADER)
@@ -304,8 +313,10 @@ def main(argv=None):
                         scanned += 1
                         progress()
             else:
+                single_file = source.is_file()
+
                 def paths():
-                    if source.is_file():
+                    if single_file:
                         yield source
                     else:
                         for base, _, names in os.walk(source, followlinks=False, onerror=error):
@@ -316,7 +327,7 @@ def main(argv=None):
                         if path.is_symlink() or not path.is_file():
                             continue
                         scanned += 1
-                        for item in _scan_file(path, minimum, args.names_only):
+                        for item in _scan_file(path, minimum, args.names_only, explicit=single_file):
                             finding(path, item)
                     except OSError as exc:
                         error(f"{path}: {exc}")
