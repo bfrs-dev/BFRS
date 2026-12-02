@@ -101,6 +101,7 @@ def zip_rows(stream, *, minimum=16*MIB, budget=64*MIB):
                 hits = inspect_header(prefix, info.file_size)
                 yield {**row, "status": "PREFIX_INSPECTED",
                        "prefix_bytes": len(prefix),
+                       "nested_zip_signature": prefix.startswith((b"PK\x03\x04", b"PK\x05\x06")),
                        "findings": [asdict(h) for h in hits],
                        "full_crc_verified": complete}
             except (OSError, EOFError, ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile) as exc:
