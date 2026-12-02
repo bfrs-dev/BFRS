@@ -10,6 +10,7 @@ import queue
 import threading
 from typing import Callable
 
+from bfrs.core.console_encoding import configure_console_errors
 from bfrs.application.scan_config import ScanConfig
 from bfrs.application.scan_events import ScanEvent, ScanFailedEvent
 from bfrs.application.scan_service import ScanController, ScanRunResult, ScanService
@@ -44,6 +45,7 @@ class _ProcessController(ScanController):
 
 def _worker_entry(config: ScanConfig, messages, stop_event) -> None:
     """Run one ScanService in a spawned child and emit picklable messages."""
+    configure_console_errors()
     controller = _ProcessController(stop_event)
 
     def emit(event: ScanEvent) -> None:
