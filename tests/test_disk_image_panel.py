@@ -108,3 +108,31 @@ def test_stop_request(tmp_path, app, monkeypatch):
         panel.request_stop()
         wait_idle(app, panel)
         panel.close()
+
+
+def test_mft_mode_reads_checkpoint_and_reports_no_ntfs(tmp_path, app):
+    from bfrs.tools.disk_image_checkpoint import identity, Journal
+    source = tmp_path / "source.img"
+    source.write_bytes(bytes(1024))
+    checkpoint = tmp_path / "scan.sqlite"
+    journal = Journal(checkpoint, identity(source, True))
+    journal.append(0, 1024, [])
+    journal.close()
+    original = checkpoint.read_bytes()
+    panel = module.DiskImagePanel()
+    try:
+        panel.mode.setCurrentIndex(panel.mode.findData("mft"))
+        assert not panel.source_folder.isEnabled()
+        panel.source.setText(str(checkpoint))
+        panel.output.setText(str(tmp_path / "mft.jsonl"))
+        panel.start_scan()
+        wait_idle(app, panel)
+        assert panel.page is not None, panel.info.text()
+        hit, = panel.page["rows"]
+        assert hit["status"] == "NO_HOST_NTFS"
+        assert not panel.export.isEnabled()
+        assert checkpoint.read_bytes() == original
+    finally:
+        panel.request_stop()
+        wait_idle(app, panel)
+        panel.close()
