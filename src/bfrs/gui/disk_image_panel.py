@@ -6,7 +6,7 @@ import time
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QProgressBar, QPushButton, QTableWidget,
+    QLineEdit, QMessageBox, QProgressBar, QPushButton, QTableWidget, QSpinBox,
     QTableWidgetItem, QVBoxLayout, QWidget, QAbstractItemView,
 )
 
@@ -15,6 +15,7 @@ from bfrs.tools.disk_image_checkpoint import main as raw_main
 from bfrs.tools.disk_image_finder import main as finder_main
 from bfrs.tools.disk_image_archives import scan as archive_scan, MIB
 from bfrs.tools.disk_image_mft_report import correlate
+from bfrs.tools.disk_image_recursive import main as recursive_main
 
 
 class ImageTask(QThread):
@@ -32,8 +33,9 @@ class ImageTask(QThread):
     def update(self, row):
         now = time.monotonic()
         if "scanned_bytes" in row:
-            if self.baseline is None:
-                self.baseline = (now, row["scanned_bytes"])
+            phase = (row.get("phase"), row.get("node"))
+            if self.baseline is None or self.baseline[2] != phase or row["scanned_bytes"] < self.baseline[1]:
+                self.baseline = (now, row["scanned_bytes"], phase)
             elapsed = max(now - self.baseline[0], 0.001)
             row = {**row, "speed": (row["scanned_bytes"] - self.baseline[1]) / elapsed / MIB}
         if now - self.last >= .2 or row.get("total_bytes", -1) == row.get("scanned_bytes", -2):
@@ -63,11 +65,26 @@ class DiskImagePanel(QWidget):
         self.source = QLineEdit()
         self.output = QLineEdit()
         self.mode = QComboBox()
-        for code in ("raw", "folder", "archive", "mft"):
+        for code in ("raw", "folder", "archive", "mft", "recursive"):
             self.mode.addItem(code, code)
         self.validate = QCheckBox()
         self.validate.setChecked(True)
         self.resume = QCheckBox()
+        self.depth = QSpinBox()
+        self.depth.setRange(0, 8)
+        self.depth.setValue(2)
+        self.nodes = QSpinBox()
+        self.nodes.setRange(1, 1024)
+        self.nodes.setValue(32)
+        self.budget = QSpinBox()
+        self.budget.setRange(1, 1048576)
+        self.budget.setValue(8192)
+        self.budget.setSuffix(' MiB')
+        self.scan_budget = QSpinBox()
+        self.scan_budget.setRange(1, 16777216)
+        self.scan_budget.setValue(524288)
+        self.scan_budget.setSuffix(' MiB')
+        self.carve = QCheckBox()
         self.source_file = QPushButton()
         self.source_folder = QPushButton()
         self.choose_output = QPushButton()
@@ -106,6 +123,12 @@ class DiskImagePanel(QWidget):
         form.addRow(self.output_label, dst)
         form.addRow(self.validate)
         form.addRow(self.resume)
+        self.depth_label, self.nodes_label, self.budget_label, self.scan_budget_label = QLabel(), QLabel(), QLabel(), QLabel()
+        form.addRow(self.depth_label, self.depth)
+        form.addRow(self.nodes_label, self.nodes)
+        form.addRow(self.budget_label, self.budget)
+        form.addRow(self.scan_budget_label, self.scan_budget)
+        form.addRow(self.carve)
         layout.addLayout(form)
         layout.addWidget(self.note)
         actions = QHBoxLayout()
@@ -156,6 +179,9 @@ class DiskImagePanel(QWidget):
             (self.choose_output, "Wybierz", "Browse"),
             (self.validate, "Walidacja struktur i partycji głównych", "Validate structures and host partitions"),
             (self.resume, "Wznów istniejący checkpoint", "Resume existing checkpoint"),
+            (self.depth_label, "Głębokość", "Depth"), (self.nodes_label, "Limit obrazów", "Node limit"),
+            (self.budget_label, "Limit eksportu", "Export budget"), (self.scan_budget_label, "Limit skanowania", "Scan budget"),
+            (self.carve, "Eksportuj niepotwierdzone zakresy surowe", "Export unconfirmed raw ranges"),
             (self.start, "Rozpocznij", "Start"), (self.stop, "Zatrzymaj", "Stop"),
             (self.open, "Otwórz raport", "Open report"), (self.previous, "Poprzednia", "Previous"),
             (self.next, "Następna", "Next"), (self.apply_filter, "Filtruj", "Filter"),
@@ -167,7 +193,8 @@ class DiskImagePanel(QWidget):
             widget.setText(self.tr2(pl, en))
         for index, pair in enumerate((("Obraz surowy", "Raw image"), ("Pliki i katalogi", "Files and folders"),
                                       ("Archiwa ZIP / wykrywanie RAR i 7z", "ZIP archives / identify RAR and 7z"),
-                                      ("MFT – analiza checkpointu", "MFT – analyze checkpoint"))):
+                                      ("MFT – analiza checkpointu", "MFT – analyze checkpoint"),
+                                      ("Skan rekurencyjny", "Recursive scan"))):
             self.mode.setItemText(index, self.tr2(*pair))
         self.format_filter.setPlaceholderText(self.tr2("Format, np. FAT32", "Format, e.g. FAT32"))
         self.status_filter.setPlaceholderText(self.tr2("Status, np. METADATA_VALIDATED", "Status, e.g. METADATA_VALIDATED"))
@@ -189,9 +216,19 @@ class DiskImagePanel(QWidget):
                   self.start, self.open, self.format_filter, self.status_filter):
             w.setEnabled(idle)
         self.source_folder.setEnabled(idle and self.mode.currentData() in ("folder", "archive"))
+        recursive = self.mode.currentData() == "recursive"
+        for w in (self.depth, self.nodes, self.budget, self.scan_budget, self.carve,
+                  self.depth_label, self.nodes_label, self.budget_label, self.scan_budget_label):
+            w.setVisible(recursive)
+            w.setEnabled(idle and recursive)
+        if recursive:
+            self.output_label.setText(self.tr2("Nowy katalog wyników", "New output directory"))
+            self.note.setText(self.tr2("ZIP: automatyczny eksport kandydatów. Surowe zakresy opcjonalne. Brak wznowienia kolejki.", "ZIP: automatic candidate export. Raw ranges optional. No queue resume."))
+        else:
+            self.output_label.setText(self.tr2("Plik raportu / checkpoint", "Report / checkpoint file"))
         if self.mode.currentData() == "mft":
             self.note.setText(self.tr2("Wskaż checkpoint Disk Image Finder (.sqlite). MFT odczytuje metadane oryginalnego obrazu; usunięte rekordy mogą być nieaktualne.", "Select a Disk Image Finder checkpoint (.sqlite). MFT reads the original image metadata; deleted records may be stale."))
-        else:
+        elif not recursive:
             self.note.setText(self.tr2("Checkpoint tylko dla skanu surowego. Eksport zakresu nie potwierdza kompletności obrazu.", "Checkpoint only for raw scans. Range export does not certify a complete image."))
         self.validate.setEnabled(idle and raw)
         self.resume.setEnabled(idle and raw)
@@ -205,7 +242,7 @@ class DiskImagePanel(QWidget):
         zip_export = bool(row.get("format") == "ZIP" and row.get("status") == "PREFIX_INSPECTED"
                           and row.get("findings") and row.get("size"))
         self.export.setEnabled(idle and (raw_export or zip_export))
-        self.wallet.setEnabled(idle and self.exported is not None)
+        self.wallet.setEnabled(idle and (self.exported is not None or self._recursive_export(row) is not None))
 
     def _choose_file(self):
         path, _ = QFileDialog.getOpenFileName(self, filter="SQLite (*.sqlite)" if self.mode.currentData() == "mft" else "All files (*)")
@@ -218,6 +255,11 @@ class DiskImagePanel(QWidget):
             self.source.setText(path)
 
     def _choose_output(self):
+        if self.mode.currentData() == 'recursive':
+            parent = QFileDialog.getExistingDirectory(self)
+            if parent:
+                self.output.setText(str(Path(parent) / 'BFRS-recursive'))
+            return
         raw = self.mode.currentData() == "raw"
         ext = "sqlite" if raw else "jsonl"
         if raw and self.resume.isChecked():
@@ -247,12 +289,17 @@ class DiskImagePanel(QWidget):
         output = Path(self.output.text()).resolve()
         mode = self.mode.currentData()
         validate = self.validate.isChecked()
+        depth, nodes, budget, scan_budget, carve = self.depth.value(), self.nodes.value(), self.budget.value(), self.scan_budget.value(), self.carve.isChecked()
         if mode == "raw":
             if not source.is_file() or output.suffix.casefold() != ".sqlite":
                 self.info.setText(self.tr2("Wymagany plik źródłowy i checkpoint .sqlite.", "Select a source file and .sqlite checkpoint."))
                 return
             if output.exists() != self.resume.isChecked():
                 self.info.setText(self.tr2("Sprawdź opcję wznowienia i istnienie checkpointu.", "Check resume option and checkpoint existence."))
+                return
+        elif mode == "recursive":
+            if not source.is_file() or output.exists() or not output.parent.is_dir():
+                self.info.setText(self.tr2("Wskaż plik źródłowy i nowy katalog wyników.", "Select a source file and new output directory."))
                 return
         elif mode == "mft" and (not source.is_file() or source.suffix.casefold() != ".sqlite"):
             self.info.setText(self.tr2("Wskaż checkpoint Disk Image Finder.", "Select a Disk Image Finder checkpoint."))
@@ -279,6 +326,13 @@ class DiskImagePanel(QWidget):
             elif mode == "folder":
                 code = finder_main([str(source), "--out", str(output)],
                                    should_stop=task.stop.is_set, progress_callback=task.update)
+            elif mode == "recursive":
+                args = [str(source), "--workdir", str(output), "--max-depth", str(depth),
+                        "--max-nodes", str(nodes), "--max-export-mib", str(budget), "--max-scan-mib", str(scan_budget)]
+                if carve:
+                    args.append("--carve-raw")
+                code = recursive_main(args, should_stop=task.stop.is_set, progress=task.update)
+                return code, output / "recursive.jsonl"
             elif mode == "mft":
                 code = correlate(source, output, should_stop=task.stop.is_set, progress=task.update)
             else:
@@ -357,7 +411,7 @@ class DiskImagePanel(QWidget):
             mft = row.get("mft_record")
             allocation = "" if "allocated" not in row else ("ALLOCATED" if row["allocated"] else "DELETED")
             trust = row.get("extent_trust", "")
-            path = row.get("path") or row.get("filename") or row.get("member") or row.get("source") or row.get("archive") or row.get("error", "")
+            path = row.get("output") or row.get("path") or row.get("filename") or row.get("member") or row.get("source") or row.get("archive") or row.get("error", "")
             if row.get("partial_path"):
                 path = "[partial] " + str(path)
             if row.get("type") == "mft_index":
@@ -367,7 +421,7 @@ class DiskImagePanel(QWidget):
                 status += " / " + row.get("image_status", "")
             elif row.get("image_status"):
                 status = row["image_status"]
-            values = (row.get("kind", row.get("format", "")), status,
+            values = (row.get("kind", row.get("format", row.get("type", ""))), status,
                       row.get("offset", row.get("member_index", "")),
                       row.get("logical_size", row.get("declared_bytes", row.get("size", ""))),
                       "" if mft is None else f"{mft}:{row.get('sequence', '?')}",
@@ -398,6 +452,15 @@ class DiskImagePanel(QWidget):
         self.exported = result["output"]
         self.info.setText(f"SHA-256: {result['sha256']}")
 
+    def _recursive_export(self, row):
+        if row.get("type") != "export" or self.report is None:
+            return None
+        path = Path(row.get("output", "")).resolve()
+        if path.parent != self.report.resolve().parent or not path.is_file():
+            return None
+        return str(path)
+
     def _send_wallet(self):
-        if self.exported:
-            self.wallet_source.emit(self.exported)
+        path = self._recursive_export(self._selected()) or self.exported
+        if path:
+            self.wallet_source.emit(path)
