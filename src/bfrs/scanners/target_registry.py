@@ -50,6 +50,8 @@ from bfrs.validators.berkeley_metadata import (
 from bfrs.validators.bitcoin_encoding import decode_base58check
 
 
+from bfrs.scanners.disk_image_detector import DiskImageChunkDetector, TARGET_DISK_IMAGES
+
 TARGET_BITCOIN_CORE = "bitcoin-core"
 TARGET_MULTIBIT = "multibit"
 TARGET_ARMORY = "armory"
@@ -717,7 +719,7 @@ def parse_targets(value: str) -> frozenset[str]:
         if len(normalized) != 1:
             raise ValueError("all cannot be combined with individual targets")
         return frozenset(AVAILABLE_TARGETS)
-    unknown = set(normalized) - set(AVAILABLE_TARGETS)
+    unknown = set(normalized) - (set(AVAILABLE_TARGETS) | {TARGET_DISK_IMAGES})
     if unknown:
         raise ValueError(f"unknown targets: {','.join(sorted(unknown))}")
     return frozenset(normalized)
@@ -743,6 +745,8 @@ def build_target_selection(targets: frozenset[str], *,
         signatures.extend(ARMORY_SIGNATURES)
     unique = {(item.name, item.pattern): item for item in signatures}
     detectors = []
+    if TARGET_DISK_IMAGES in targets:
+        detectors.append(DiskImageChunkDetector())
     standards = frozenset({
         *(('ELECTRUM', 'ELECTRUM_V1') if TARGET_ELECTRUM in targets else ()),
         *(('BIP39',) if TARGET_SECRETS in targets else ()),
