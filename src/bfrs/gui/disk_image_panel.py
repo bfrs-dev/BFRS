@@ -83,6 +83,7 @@ class DiskImagePanel(QWidget):
         self.status_filter = QLineEdit()
         self.progress = QProgressBar()
         self.info = QLabel()
+        self.page_info = QLabel()
         self.info.setWordWrap(True)
         self.note = QLabel()
         self.note.setWordWrap(True)
@@ -122,6 +123,7 @@ class DiskImagePanel(QWidget):
         for w in (self.previous, self.next, self.export, self.wallet):
             footer.addWidget(w)
         layout.addLayout(footer)
+        layout.addWidget(self.page_info)
         self.source_file.clicked.connect(self._choose_file)
         self.source_folder.clicked.connect(self._choose_folder)
         self.choose_output.clicked.connect(self._choose_output)
@@ -264,6 +266,7 @@ class DiskImagePanel(QWidget):
             return
         self.report, self.page, self.exported = None, None, None
         self.table.setRowCount(0)
+        self.page_info.clear()
         self.progress.setRange(0, 0)
         self.info.setText(self.tr2("Skanowanie...", "Scanning..."))
 
@@ -373,7 +376,7 @@ class DiskImagePanel(QWidget):
                 item = QTableWidgetItem("" if value is None else str(value))
                 item.setToolTip(str(value) if value is not None else "")
                 self.table.setItem(index, col, item)
-        self.info.setText(f"{page['offset'] + 1 if page['rows'] else 0}–{page['offset'] + len(page['rows'])}")
+        self.page_info.setText(f"{page['offset'] + 1 if page['rows'] else 0}–{page['offset'] + len(page['rows'])}")
 
     def export_selected(self):
         row = dict(self._selected())
