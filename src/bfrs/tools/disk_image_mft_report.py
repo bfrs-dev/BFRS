@@ -38,7 +38,8 @@ def correlate(checkpoint, output, *, should_stop=None, progress=None):
         db.rollback()
 
         counts = {"mft_volumes": 0, "mft_names": 0, "associations": 0,
-                  "raw_reviewed": 0, "unassociated": 0, "incomplete_volumes": 0}
+                  "raw_reviewed": 0, "unassociated": 0, "incomplete_volumes": 0,
+                  "unique_candidate_offsets": 0, "retained_extents": 0}
 
         def check_stop():
             if should_stop is not None and should_stop():
@@ -66,8 +67,23 @@ def correlate(checkpoint, output, *, should_stop=None, progress=None):
                 check_stop()
                 with source.open("rb") as stream:
                     host = discover_host(stream, expected["size"])
+                offsets = set()
+                for payload, in db.execute("SELECT payload FROM findings WHERE id <= ? ORDER BY id", (last_id,)):
+                    check_stop()
+                    hit = json.loads(payload)
+                    if hit.get("type") != "finding":
+                        continue
+                    offset = hit.get("offset")
+                    if not isinstance(offset, int) or not 0 <= offset < scanned:
+                        raise ValueError("finding outside checkpoint snapshot")
+                    if hit.get("status") != "HOST_FILESYSTEM" and host.get(offset) != hit.get("kind"):
+                        offsets.add(offset)
+                counts["unique_candidate_offsets"] = len(offsets)
                 owners = build_owner_index(source, host, emit,
-                                           should_stop=should_stop, progress=progress)
+                                           should_stop=should_stop, progress=progress,
+                                           candidate_offsets=offsets)
+                del offsets
+                counts["retained_extents"] = len(owners.ranges)
                 if counts["mft_volumes"] == 0:
                     emit({"type": "mft_index_status", "kind": "MFT", "status": "NO_HOST_NTFS"})
                     status = "complete_with_limits"
