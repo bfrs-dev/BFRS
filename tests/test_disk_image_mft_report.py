@@ -5,7 +5,7 @@ import pytest
 from bfrs.tools.disk_image_checkpoint import Journal, identity
 from bfrs.tools.disk_image_mft_report import correlate
 from bfrs.application.disk_image_view import read_page
-from test_ntfs_bitcoin_artifacts import (
+from tests.test_ntfs_bitcoin_artifacts import (
     CLUSTER, image_with, file_record, filename, data_nonresident, run,
 )
 
