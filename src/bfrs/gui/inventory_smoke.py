@@ -82,7 +82,10 @@ def run_smoke(directory):
         window = MainWindow(settings_store=GuiSettingsStore(directory/'prefs.json'))
         window.show()
         outcome['tabs'] = window.tabs.count()
-        assert outcome['tabs'] == 4
+        assert outcome['tabs'] == 5
+        assert window.tabs.tabText(4) in ('Obrazy dysków', 'Disk Image Finder')
+        assert not window.disk_image_panel.busy
+        outcome['disk_image_tab'] = True
         assert window.tabs.tabText(2) in ('Zaszyfrowane pliki i foldery','Encrypted files and folders')
         assert window.tabs.tabText(3) in ('ZIP / EFS w obrazie','ZIP / EFS in image')
         panel = window.inventory_panel
@@ -173,6 +176,7 @@ def run_smoke(directory):
         window._language = 'en'
         window._retranslate_ui()
         assert window.tabs.tabText(3) == 'ZIP / EFS in image'
+        assert window.tabs.tabText(4) == 'Disk Image Finder'
         assert raw.table.item(0, 2).text() == 'Directory encryption default'
         assert window.inventory_panel.browser.table.horizontalHeaderItem(6).text() == 'Name clues'
         assert ticks, 'Qt timer did not run during background inventory'

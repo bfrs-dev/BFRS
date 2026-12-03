@@ -326,7 +326,7 @@ class FullImageRecoveryCoordinator:
                             "filesystem_anchor", "filesystem_record",
                             "filesystem_index"}):
                     target_findings.append(hit)
-                if (hit.target in {TARGET_MULTIBIT, TARGET_ARMORY} or
+                if (hit.target in {TARGET_MULTIBIT, TARGET_ARMORY, "disk-images"} or
                         hit.artifact_kind == "mnemonic" or
                         hit.artifact_kind in BITCOIN_CONTEXT_ARTIFACT_KINDS):
                     continue

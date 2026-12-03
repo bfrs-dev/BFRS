@@ -45,6 +45,7 @@ from bfrs.gui.i18n import (
 from bfrs.gui.result_browser import ResultBrowserWidget
 from bfrs.gui.inventory_panel import InventoryPanel
 from bfrs.gui.raw_zip_panel import RawZipPanel
+from bfrs.gui.disk_image_panel import DiskImagePanel
 from bfrs.gui.scan_worker import ScanWorker
 from bfrs.gui.settings import GuiPreferences, GuiSettingsStore
 from bfrs.gui.scan_jobs import ScanJobStore
@@ -122,6 +123,10 @@ class MainWindow(QMainWindow):
         self.raw_zip_panel.paths_changed.connect(self._save_preferences)
         self.raw_zip_panel.idle.connect(self._inventory_idle)
         self.tabs.addTab(self.raw_zip_panel, "")
+        self.disk_image_panel = DiskImagePanel(self._language)
+        self.disk_image_panel.idle.connect(self._inventory_idle)
+        self.disk_image_panel.wallet_source.connect(self._disk_image_wallet_source)
+        self.tabs.addTab(self.disk_image_panel, "")
 
         self.source_box = QGroupBox()
         source_layout = QGridLayout(self.source_box)
@@ -489,6 +494,8 @@ class MainWindow(QMainWindow):
         self.inventory_panel.set_language(self._language)
         self.tabs.setTabText(3, self._t("raw_zip_tab"))
         self.raw_zip_panel.set_language(self._language)
+        self.tabs.setTabText(4, 'Obrazy dysków' if self._language == 'pl' else 'Disk Image Finder')
+        self.disk_image_panel.set_language(self._language)
         self.result_browser.set_language(self._language)
         self.source_box.setTitle(self._t("source_report_group"))
         self.source_edit.setPlaceholderText(self._t("source_placeholder"))
@@ -778,12 +785,33 @@ class MainWindow(QMainWindow):
         self.status_label.setText(self._last_failure_message)
         QMessageBox.critical(self, self._t("scan_error_title"), self._last_failure_message)
 
+    @Slot(str)
+    def _disk_image_wallet_source(self, path: str) -> None:
+        if self._thread is not None:
+            QMessageBox.information(self, "BFRS", "Stop the current wallet scan before selecting another source.")
+            return
+        report, _ = QFileDialog.getSaveFileName(
+            self, self._t("choose_report_title"), filter="JSON (*.json)")
+        if not report:
+            return
+        self.source_edit.setText(path)
+        self.output_edit.setText(report)
+        self.source_type.setCurrentIndex(self.source_type.findData("image"))
+        self.resume_check.setChecked(False)
+        self.checkpoint_edit.clear()
+        self.start_offset_edit.setText("0")
+        self.end_offset_edit.clear()
+        self.recover_wallets_check.setChecked(False)
+        self.recovery_dir_edit.clear()
+        self.tabs.setCurrentWidget(self.scan_tab)
+
     def closeEvent(self, event: QCloseEvent) -> None:
         self._save_preferences()
-        if self._thread is not None or self.inventory_panel.busy or self.raw_zip_panel.busy:
+        if self._thread is not None or self.inventory_panel.busy or self.raw_zip_panel.busy or self.disk_image_panel.busy:
             self._closing_requested = True
             self.inventory_panel.request_stop()
             self.raw_zip_panel.request_stop()
+            self.disk_image_panel.request_stop()
             self._request_stop()
             event.ignore()
             return
@@ -806,5 +834,6 @@ class MainWindow(QMainWindow):
     @Slot()
     def _inventory_idle(self):
         if (self._closing_requested and self._thread is None
-                and not self.inventory_panel.busy and not self.raw_zip_panel.busy):
+                and not self.inventory_panel.busy and not self.raw_zip_panel.busy
+                and not self.disk_image_panel.busy):
             self.close()

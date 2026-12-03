@@ -205,6 +205,7 @@ def test_spawned_windowed_worker_without_stdio_preserves_result_and_diagnostic(t
 
 
 def test_gui_restart_36_percent_missing_output_workers_and_real_process_resume(tmp_path,qtapp,monkeypatch):
+    monkeypatch.setenv('PYTHONIOENCODING', 'ascii:strict')
     from bfrs.gui.settings import GuiSettingsStore,GuiPreferences
     import bfrs.gui.main_window as gui
     value=config(tmp_path)
