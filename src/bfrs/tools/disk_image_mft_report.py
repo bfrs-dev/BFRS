@@ -60,13 +60,14 @@ def correlate(checkpoint, output, *, should_stop=None, progress=None):
             emit({"type": "scan", "schema_version": 1, "mode": "mft_correlation",
                   "source": str(source), "checkpoint": str(checkpoint),
                   "raw_scanned_bytes": scanned, "source_size": expected["size"],
+                  "host_discovery_policy": "primary_gpt_crc_checked_all_partitions_in_bounds",
                   "raw_snapshot_last_id": last_id,
                   "raw_snapshot_complete": scanned == expected["size"]})
             status = "complete"
             try:
                 check_stop()
                 with source.open("rb") as stream:
-                    host = discover_host(stream, expected["size"])
+                    host = discover_host(stream, expected["size"], allow_missing_gpt_backup=True)
                 offsets = set()
                 for payload, in db.execute("SELECT payload FROM findings WHERE id <= ? ORDER BY id", (last_id,)):
                     check_stop()
