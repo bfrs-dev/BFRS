@@ -31,7 +31,7 @@ def _mbr_partitions(data):
             yield p[4], _u32(p, 8), _u32(p, 12)
 
 
-def _gpt_partitions(stream, size, sector_size):
+def _gpt_partitions(stream, size, sector_size, *, allow_missing_backup=False):
     """Return a fully CRC-checked primary GPT and its bounded entries."""
     h = read_at(stream, size, sector_size, sector_size)
     if not gpt_header(h, sector_size) or _u64(h, 24) != 1:
@@ -39,7 +39,7 @@ def _gpt_partitions(stream, size, sector_size):
     backup, first, last = (_u64(h, p) for p in (32, 40, 48))
     lba, count, entry_size = _u64(h, 72), _u32(h, 80), _u32(h, 84)
     length = count * entry_size
-    if (backup >= size // sector_size or first < 2 or lba < 2
+    if ((backup >= size // sector_size and not allow_missing_backup) or first < 2 or lba < 2
             or not 0 < length <= MAX_GPT_ARRAY
             or lba * sector_size + length > first * sector_size):
         return None
@@ -52,7 +52,7 @@ def _gpt_partitions(stream, size, sector_size):
         if not any(e[:16]):
             continue
         start, end = _u64(e, 32), _u64(e, 40)
-        if not first <= start <= end <= last:
+        if not first <= start <= end <= last or (end + 1) * sector_size > size:
             return None
         parts.append((start * sector_size, (end + 1) * sector_size))
     parts.sort()
@@ -82,11 +82,13 @@ def _boot_backups(stream, size, start, end, boot, kind):
                 yield pos
 
 
-def discover_host(stream, size):
+def discover_host(stream, size, *, allow_missing_gpt_backup=False):
     """Map exact physical offsets to expected host structure types.
 
     Supports primary MBR (512-byte LBAs), CRC-checked GPT (512/4096),
     and unpartitioned filesystems. No blanket exclusion of partition ranges.
+    Optional missing-backup mode still requires both primary CRCs and every
+    occupied partition to fit inside the available image.
     """
     result = {}
     first = read_at(stream, size, 0, 512)
@@ -94,7 +96,7 @@ def discover_host(stream, size):
         return result
     partitions = []
     for sector_size in (512, 4096):
-        gpt = _gpt_partitions(stream, size, sector_size)
+        gpt = _gpt_partitions(stream, size, sector_size, allow_missing_backup=allow_missing_gpt_backup)
         if gpt is None:
             continue
         partitions, backup_pos, primary = gpt
